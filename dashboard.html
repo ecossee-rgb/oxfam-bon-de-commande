@@ -302,6 +302,22 @@ let sortKey = 'delivery_date';
 let sortDir = 'asc';
 let chartInstance = null;
 
+// Keep the filters and the sort order when the user leaves this page (for
+// example via "Préparer" -> picking.html) and comes back with the browser's
+// Back button or the tabs: stored per browser tab in sessionStorage.
+const FILTER_KEY = 'oxfam_dashboard_filters_v1';
+let savedFilters = {};
+try { savedFilters = JSON.parse(sessionStorage.getItem(FILTER_KEY) || '{}') || {}; } catch (e) { savedFilters = {}; }
+if (savedFilters.sortKey) { sortKey = savedFilters.sortKey; sortDir = savedFilters.sortDir === 'desc' ? 'desc' : 'asc'; }
+if (savedFilters.dateFrom) document.getElementById('filterDateFrom').value = savedFilters.dateFrom;
+if (savedFilters.dateTo) document.getElementById('filterDateTo').value = savedFilters.dateTo;
+function saveFilters() {
+  try {
+    const f = getFilters();
+    sessionStorage.setItem(FILTER_KEY, JSON.stringify({ store: f.store, category: f.category, dateFrom: f.dateFrom, dateTo: f.dateTo, sortKey, sortDir }));
+  } catch (e) { /* storage unavailable: filters just won't persist */ }
+}
+
 // YYYY-MM-DD in the viewer's local timezone (matches the plain date strings
 // stored in delivery_date and the <input type="date"> filter fields, so
 // simple string comparison against it sorts/filters correctly).
@@ -347,8 +363,8 @@ async function fetchAll() {
 function populateFilterOptions() {
   const storeSel = document.getElementById('filterStore');
   const catSel = document.getElementById('filterCategory');
-  const currentStore = storeSel.value;
-  const currentCat = catSel.value;
+  const currentStore = storeSel.value || savedFilters.store || '';
+  const currentCat = catSel.value || savedFilters.category || '';
 
   const stores = Array.from(new Set(allOrders.map(o => o.store_name))).sort();
   storeSel.innerHTML = '<option value="">Tous les magasins / Alle winkels</option>' +
@@ -651,6 +667,7 @@ function renderOrdersTable(orders, allLinesForScope) {
 
 function renderAll() {
   const f = getFilters();
+  saveFilters();
   const scopedOrders = filterOrders(allOrders, f);
   const orderIdsInScope = new Set(scopedOrders.map(o => o.id));
   const scopedLines = filterLines(allLines, f, orderIdsInScope);
