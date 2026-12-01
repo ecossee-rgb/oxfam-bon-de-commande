@@ -569,8 +569,21 @@ function formatDateHuman(d) {
 // global MIN_DELIVERY_DATE/MIN_DELIVERY_DATE_ISO constants now that the
 // lead time can vary by store. Falls back to the default 3-day rule when
 // no store is selected yet (e.g. before the shop picks their store).
+// One-off exception (2026-12-01, per Manu): Shop Mons Textile may still order
+// for Thursday 03/12 although that is less than 3 working days away. Applies
+// only to that exact date and only until it has passed; after that the normal
+// rule is used again.
+const MIN_DELIVERY_DATE_ONE_OFF = {
+  'Shop Mons Textile': '2026-12-03',
+};
 function minDeliveryDateFor(store) {
-  return computeMinDeliveryDate(minDeliveryDaysFor(store));
+  const d = computeMinDeliveryDate(minDeliveryDaysFor(store));
+  const oneOff = store && MIN_DELIVERY_DATE_ONE_OFF[store];
+  if (oneOff && formatDateISO(new Date()) <= oneOff) {
+    const od = new Date(oneOff + 'T00:00:00');
+    if (od < d) return od;
+  }
+  return d;
 }
 function minDeliveryDateIsoFor(store) {
   return formatDateISO(minDeliveryDateFor(store));
