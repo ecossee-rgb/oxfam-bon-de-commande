@@ -2109,6 +2109,7 @@ async function postNewOrderOnce(pending) {
     try { result = await resp.json(); } catch (e) { /* ignore */ }
     const err = new Error(result.error || ('order insert failed: ' + resp.status));
     err.status = resp.status;
+    if (resp.status === 401) { err.sessionExpired = true; window.__sessionExpired = true; }
     throw err;
   }
 }
@@ -2132,6 +2133,30 @@ async function registerNewOrder(pending) {
     }
   }
   throw lastErr;
+}
+
+// The login cookie only lasts a limited time. If it expires while the form is
+// open, every API call answers 401 and retrying on this page can never work.
+// Tell the user to log in again in a new tab (so the filled form and the pending
+// order stay here), then use the retry button. Do NOT resend the email.
+function appendSessionExpiredNote(box) {
+  if (box.querySelector('.session-expired-note')) return;
+  const note = document.createElement('div');
+  note.className = 'session-expired-note';
+  note.style.cssText = 'margin-top:12px;padding:10px 12px;border-radius:8px;background:#fdecea;border:1px solid #f5c2c0;font-size:14px;line-height:1.45;';
+  const t = document.createElement('div');
+  t.textContent = bi(
+    "Votre connexion au site a expiré. Cliquez sur « Se reconnecter », saisissez le mot de passe dans le nouvel onglet, puis revenez ici et cliquez sur « Réessayer l'enregistrement ». N'envoyez pas le bon une deuxième fois.",
+    "Uw verbinding met de site is verlopen. Klik op « Opnieuw inloggen », vul het wachtwoord in op het nieuwe tabblad, kom dan hier terug en klik op « Registratie opnieuw proberen ». Verstuur de bestelbon niet een tweede keer."
+  );
+  const a = document.createElement('button');
+  a.type = 'button';
+  a.style.cssText = 'margin-top:8px;padding:8px 14px;border:0;border-radius:8px;background:#b71c1c;color:#fff;font-weight:700;cursor:pointer;';
+  a.textContent = bi('Se reconnecter', 'Opnieuw inloggen');
+  a.addEventListener('click', () => { window.open('/', '_blank'); });
+  note.appendChild(t);
+  note.appendChild(a);
+  box.appendChild(note);
 }
 
 // A pending order can be registered again without calling FormSubmit.
@@ -2171,6 +2196,7 @@ function showRegisterRetryBanner(pending) {
     } catch (e) {
       console.error(e);
       btn.disabled = false;
+      if (e && e.sessionExpired) { appendSessionExpiredNote(box); return; }
       toast(bi(
         "L'enregistrement a encore échoué. Vérifiez votre connexion et réessayez dans un instant. Si cela persiste, prévenez la logistique.",
         'De registratie is opnieuw mislukt. Controleer uw verbinding en probeer zo meteen opnieuw. Blijft het mislukken, verwittig dan de logistiek.'
@@ -2179,6 +2205,7 @@ function showRegisterRetryBanner(pending) {
   });
   box.appendChild(msg);
   box.appendChild(btn);
+    if (window.__sessionExpired) appendSessionExpiredNote(box);
   const anchor = document.getElementById('btnSend');
   anchor.disabled = true;
   anchor.parentNode.insertBefore(box, anchor);
