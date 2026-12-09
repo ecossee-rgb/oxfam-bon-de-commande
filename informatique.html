@@ -246,13 +246,13 @@ async function fetchAll() {
   const statusMsg = document.getElementById('statusMsg');
   statusMsg.textContent = 'Chargement des données... / Gegevens laden...';
   try {
-    const [ordersResp, linesResp] = await Promise.all([
-      fetch('/api/orders'),
-      fetch('/api/order-lines')
-    ]);
-    if (!ordersResp.ok || !linesResp.ok) throw new Error('fetch failed');
-    const fetchedOrders = await ordersResp.json();
-    const fetchedLines = await linesResp.json();
+    // Egress fix (Dec 2026): only current orders (delivery today or later, plus undated) and their lines are needed here; the Worker filters server-side.
+      const ordersResp = await fetch('/api/orders?from=' + todayStr() + '&undated=1');
+      if (!ordersResp.ok) throw new Error('fetch failed');
+      const fetchedOrders = await ordersResp.json();
+      const linesResp = await fetch('/api/order-lines?order_ids=' + fetchedOrders.map(o => o.id).join(','));
+      if (!linesResp.ok) throw new Error('fetch failed');
+      const fetchedLines = await linesResp.json();
 
     // Same archiving rule as dashboard.html: hide orders whose delivery date
     // has already passed. Orders with no delivery date at all are kept
@@ -337,7 +337,7 @@ function renderKpis(orders, lines) {
 }
 
 function renderSummary(lines) {
-  const key = l => `${l.article_fr} ${l.article_nl} ${l.category}`;
+  const key = l => `${l.article_fr}�${l.article_nl}�${l.category}`;
   const totals = {};
   lines.forEach(l => {
     const k = key(l);
