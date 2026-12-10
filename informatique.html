@@ -277,7 +277,7 @@ function populateFilterOptions() {
   const currentStore = storeSel.value;
   const currentCat = catSel.value;
 
-  const infoOrderIds = new Set(allLines.map(l => l.order_id));
+  const infoOrderIds = infoOrderIdSet();
   const stores = Array.from(new Set(allOrders.filter(o => infoOrderIds.has(o.id)).map(o => o.store_name))).sort();
   storeSel.innerHTML = '<option value="">Tous les magasins / Alle winkels</option>' +
     stores.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
@@ -366,6 +366,19 @@ function pickingPill(order) {
     : '<span class="pill pill-todo">&Agrave; pr&eacute;parer / Te doen</span>';
 }
 
+// IT remark written by the shop on the order form's Informatique card
+// (stored by the form in form_snapshot.fields.informatiqueRemarques).
+function itRemark(o) {
+  const f = o && o.form_snapshot && o.form_snapshot.fields;
+  return ((f && f.informatiqueRemarques) || '').trim();
+}
+// Orders shown here: those with IT lines, plus those with only an IT remark.
+function infoOrderIdSet() {
+  const ids = new Set(allLines.map(l => l.order_id));
+  allOrders.forEach(o => { if (itRemark(o)) ids.add(o.id); });
+  return ids;
+}
+
 function renderOrdersTable(orders, allLinesForScope) {
   const body = document.getElementById('ordersBody');
   if (!orders.length) {
@@ -395,7 +408,7 @@ function renderOrdersTable(orders, allLinesForScope) {
         <td>${escapeHtml(o.store_name)}</td>
         <td>${escapeHtml(o.delivery_date)}</td>
         <td>${o.created_at ? new Date(o.created_at).toLocaleString('fr-BE') : ''}</td>
-        <td><span class="details-toggle" data-target="${escapeHtml(rowId)}">Détails / Details (${lines.length})</span></td>
+        <td><span class="details-toggle" data-target="${escapeHtml(rowId)}">Détails / Details (${lines.length})</span>${itRemark(o) ? ' <span title="Remarques informatique / Opmerkingen informatica">📝</span>' : ''}</td>
         <td>
           ${pickingPill(o)}
           ${o.picking_completed_at ? `<div style="font-size:11px; color:#666; margin-top:3px;">${escapeHtml(o.picked_by || '')}</div>` : ''}
@@ -406,6 +419,7 @@ function renderOrdersTable(orders, allLinesForScope) {
       </tr>
       <tr class="details-row" id="${escapeHtml(rowId)}" style="display:none;">
         <td colspan="6">
+          ${itRemark(o) ? `<div style="background:#f2f6ec; border:1px solid #44841A; border-radius:6px; padding:8px 10px; margin-bottom:8px; font-size:13px;"><strong>📝 Remarques informatique / Opmerkingen informatica :</strong><br>${escapeHtml(itRemark(o)).split('\n').join('<br>')}</div>` : ''}
           <table class="lines-table">
             <thead><tr><th>Sous-catégorie / Subcategorie</th><th>Article (FR)</th><th>Article (NL)</th><th>Commandé / Besteld</th><th>Pr&eacute;lev&eacute; / Opgehaald</th></tr></thead>
             <tbody>
@@ -427,7 +441,7 @@ function renderOrdersTable(orders, allLinesForScope) {
 
 function renderAll() {
   const f = getFilters();
-  const infoOrderIds = new Set(allLines.map(l => l.order_id));
+  const infoOrderIds = infoOrderIdSet();
   const scopedOrders = filterOrders(allOrders, f, infoOrderIds);
   const orderIdsInScope = new Set(scopedOrders.map(o => o.id));
   const scopedLines = filterLines(allLines, f, orderIdsInScope);
