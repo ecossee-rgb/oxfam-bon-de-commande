@@ -312,12 +312,19 @@ function renderOrderSummary(order) {
 function renderRemarksBanner(order) {
   const container = document.getElementById('remarksBanner');
   const text = (order.remarques_logistique || '').trim();
-  if (!text) { container.innerHTML = ''; return; }
+  // IT remark from the order form's Informatique card (stored in form_snapshot).
+  const itFields = order.form_snapshot && order.form_snapshot.fields;
+  const itText = ((itFields && itFields.informatiqueRemarques) || '').trim();
+  if (!text && !itText) { container.innerHTML = ''; return; }
   const banner = el('div', { class: 'remarks-banner' }, [
     el('span', { class: 'remarks-icon', text: '📝' }),
     el('div', {}, [
       el('div', { class: 'remarks-title', text: 'Remarques du magasin / Opmerkingen van de winkel' }),
-      el('div', { class: 'remarks-text', text: text })
+      ...(text ? [el('div', { class: 'remarks-text', text: text })] : []),
+      ...(itText ? [
+        el('div', { class: 'remarks-title', text: 'Remarques informatique / Opmerkingen informatica' }),
+        el('div', { class: 'remarks-text', text: itText })
+      ] : [])
     ])
   ]);
   container.innerHTML = '';
