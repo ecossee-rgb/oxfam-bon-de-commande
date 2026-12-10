@@ -1433,6 +1433,21 @@ function buildInformatiqueCard() {
     ensureOdooStockLoaded(cat.prefix).then(() => refreshModeleSelects(cat.prefix));
   });
 
+  // Open remarks for the IT preparation (added Dec 2026). The text is stored
+  // with the order automatically (collectFormSnapshot() saves every textarea
+  // that has an id, so it lands in form_snapshot.fields.informatiqueRemarques),
+  // written to the Excel exports, and shown on the IT / picking pages.
+  const itRemarksLabel = bi('Remarques informatique', 'Opmerkingen informatica', 'Remarques informatique / Opmerkingen informatica');
+  const itRemarksHint = bi(
+    'Toute information utile pour la préparation de la commande informatique',
+    'Alle nuttige informatie voor het klaarmaken van de informaticabestelling',
+    'Toute information utile pour la préparation de la commande informatique / Alle nuttige informatie voor het klaarmaken van de informaticabestelling'
+  );
+  const itRemarksBox = el('div', {class:'remarks-box', html: '<label for="informatiqueRemarques"><span class="remarks-icon">📝</span><span>' + itRemarksLabel + '</span></label>'}, [
+    el('textarea', {id:'informatiqueRemarques', placeholder: itRemarksHint})
+  ]);
+  card.appendChild(itRemarksBox);
+
   return card;
 }
 
@@ -1732,7 +1747,7 @@ function buildWorkbook() {
   // Add the Informatique block if at least one line has an ordered quantity
   // (hasInformatiqueLines() checks the "Commandé" column, not just any
   // filled-in field) - same rule as the other section blocks.
-  if (flags.informatique && hasInformatiqueLines()) {
+  if (flags.informatique && hasInformatiqueContent()) {
     rows.push([]);
     titleStyleRows.push(rows.length);
     rows.push([t('INFORMATIQUE','INFORMATICA','INFORMATIQUE / INFORMATICA')]);
@@ -1753,6 +1768,13 @@ function buildWorkbook() {
       maxCols = Math.max(maxCols, headerLabels.length);
       catRows.forEach(r => rows.push(r));
     });
+    const infoRemark = informatiqueRemarkText();
+    if (infoRemark) {
+      rows.push([]);
+      sectionStyleRows.push(rows.length);
+      rows.push([t('REMARQUES INFORMATIQUE', 'OPMERKINGEN INFORMATICA', 'REMARQUES INFORMATIQUE / OPMERKINGEN INFORMATICA')]);
+      rows.push([infoRemark]);
+    }
     mergeColWidths([{ wch: 42 }].concat(Array(Math.max(maxCols - 1, 0)).fill({ wch: 16 })));
   }
 
@@ -1779,6 +1801,16 @@ function getInformatiqueExportFilename() {
 
 // True only when the current store shows the Informatique tab AND at least
 // one Informatique row has a non-zero "Commandé" quantity.
+// Free-text remark of the Informatique card ('' when the card isn't shown).
+function informatiqueRemarkText() {
+  const elm = document.getElementById('informatiqueRemarques');
+  return elm ? elm.value.trim() : '';
+}
+// An IT order exists when there are IT lines OR the shop wrote an IT remark.
+function hasInformatiqueContent() {
+  return hasInformatiqueLines() || !!informatiqueRemarkText();
+}
+
 function hasInformatiqueLines() {
   const store = storeSelect.value;
   const flags = DATA.stores[store] || {};
@@ -1855,6 +1887,13 @@ function buildInformatiqueWorkbook() {
     maxCols = Math.max(maxCols, headerLabels.length);
     collectDeviceRows(cat.prefix, cols).forEach(r => rows.push(r));
   });
+  const infoRemark = informatiqueRemarkText();
+  if (infoRemark) {
+    rows.push([]);
+    catTitleRows.push(rows.length);
+    rows.push([t('REMARQUES INFORMATIQUE', 'OPMERKINGEN INFORMATICA', 'REMARQUES INFORMATIQUE / OPMERKINGEN INFORMATICA')]);
+    rows.push([infoRemark]);
+  }
   const infoSheet = XLSX.utils.aoa_to_sheet(rows);
   infoSheet['!cols'] = [{ wch: 42 }].concat(Array(Math.max(maxCols - 1, 0)).fill({ wch: 16 }));
   xlsxStyleRow(infoSheet, 0, 1, XLSX_TITLE_STYLE);
@@ -2356,7 +2395,7 @@ document.getElementById('btnSend').addEventListener('click', async () => {
   // If this order has informatique quantities, also send a second email
   // with only those items to INFO_EMAIL_TARGET, alongside (not instead of)
   // the full order sent to EMAIL_TARGET below.
-  const sendInfoEmail = hasInformatiqueLines();
+  const sendInfoEmail = hasInformatiqueContent();
 
   // Item 1 (shop copy): send the full order to the ordering shop's own
   // mailbox too. Gated by SHOP_COPY_ENABLED (flipped on for go-live,
