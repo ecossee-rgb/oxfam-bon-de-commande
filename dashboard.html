@@ -522,6 +522,7 @@ function verifyCellHtml(order, lines) {
       <div class="verify-cell">
         <label><input type="checkbox" checked disabled> V&eacute;rifi&eacute; / Geverifieerd</label>
         <div class="verify-done">${escapeHtml(order.verified_by || '')}, ${new Date(order.verified_at).toLocaleString('fr-BE')}</div>
+        ${order.nb_caddies !== null && order.nb_caddies !== undefined ? `<div class="verify-done">Caddies : ${escapeHtml(order.nb_caddies)}</div>` : ''}
         ${statusHtml}
       </div>
     `;
@@ -545,13 +546,23 @@ async function handleVerifyCheck(checkbox) {
     checkbox.checked = false;
     return;
   }
+  // Caddies count (required, whole number >= 0), asked right after the name.
+  const caddiesRaw = window.prompt('Nombre de caddies pour cette commande / Aantal caddies voor deze bestelling :');
+  if (caddiesRaw === null) { checkbox.checked = false; return; }
+  const caddiesTrim = caddiesRaw.trim();
+  if (!/^[0-9]+$/.test(caddiesTrim)) {
+    toast('Nombre de caddies requis (nombre entier, 0 ou plus). / Aantal caddies vereist (geheel getal, 0 of meer).');
+    checkbox.checked = false;
+    return;
+  }
+  const caddies = parseInt(caddiesTrim, 10);
   checkbox.disabled = true;
   toast('Vérification en cours... / Bezig met verifiëren...');
   try {
     const resp = await fetch('/api/verify-order', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId, verifiedBy: trimmed })
+      body: JSON.stringify({ orderId, verifiedBy: trimmed, caddies })
     });
     const result = await resp.json();
     if (resp.status === 409) {
@@ -562,7 +573,7 @@ async function handleVerifyCheck(checkbox) {
     if (!resp.ok) throw new Error(result.error || ('verify-order failed: ' + resp.status));
 
     const order = allOrders.find(o => o.id === orderId);
-    if (order) { order.verified_at = new Date().toISOString(); order.verified_by = trimmed; }
+    if (order) { order.verified_at = new Date().toISOString(); order.verified_by = trimmed; order.nb_caddies = caddies; }
 
     const { diffCount, pushCount, unpickedCount } = result;
     let msg = diffCount || pushCount
