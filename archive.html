@@ -204,6 +204,7 @@
         <tbody id="ordersBody"></tbody>
       </table>
     </div>
+    <div style="text-align:center; margin-top:12px;"><button class="btn btn-secondary" id="btnShowMore" type="button">Voir plus (30 jours de plus) / Meer tonen (30 dagen extra)</button></div>
   </div>
 
   <div class="card">
@@ -262,33 +263,87 @@ function todayStr() {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
+// Egress fix (Dec 2026): the archive no longer downloads the whole history.
+// It opens with the last 14 days of past deliveries; "Voir plus / Meer tonen"
+// adds 30 more days per click, and choosing an older "date from" loads that
+// period automatically. The Worker filters by delivery date server-side.
+const INITIAL_DAYS = 14;
+const STEP_DAYS = 30;
+const LOAD_ERROR_MSG = "Erreur lors du chargement des données. Vérifiez la connexion, puis cliquez sur Rafraîchir. / Fout bij het laden van de gegevens. Controleer de verbinding en klik op Vernieuwen.";
+// Earliest delivery date loaded so far (YYYY-MM-DD). Everything from
+// loadedFrom up to (not including) today is loaded.
+let loadedFrom = null;
+let loadingMore = false;
+
+function dateMinusDays(dateStr, n) {
+  const d = new Date(dateStr + 'T00:00:00');
+  d.setDate(d.getDate() - n);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+async function fetchSlice(from, to) {
+  const ordersResp = await fetch('/api/orders?from=' + from + '&to=' + to);
+  if (!ordersResp.ok) throw new Error('fetch failed');
+  const orders = await ordersResp.json();
+  const linesResp = await fetch('/api/order-lines?order_ids=' + orders.map(o => o.id).join(','));
+  if (!linesResp.ok) throw new Error('fetch failed');
+  const lines = await linesResp.json();
+  return { orders, lines };
+}
+
+function setArchiveStatus() {
+  document.getElementById('statusMsg').textContent =
+    `${allOrders.length} commande(s) archivée(s), livraisons du ${loadedFrom} à hier. / ${allOrders.length} bestelling(en) gearchiveerd, leveringen van ${loadedFrom} tot gisteren. ` +
+    'Cliquez sur "Voir plus" pour remonter plus loin. / Klik op "Meer tonen" om verder terug te gaan.';
+}
+
 async function fetchAll() {
   const statusMsg = document.getElementById('statusMsg');
   statusMsg.textContent = 'Chargement des données... / Gegevens laden...';
   try {
-    const [ordersResp, linesResp] = await Promise.all([
-      fetch('/api/orders'),
-      fetch('/api/order-lines')
-    ]);
-    if (!ordersResp.ok || !linesResp.ok) throw new Error('fetch failed');
-    const fetchedOrders = await ordersResp.json();
-    const fetchedLines = await linesResp.json();
-
-    // Inverse of dashboard.html's filter: only orders with a delivery date
-    // strictly before today are archived here. Orders with no delivery
-    // date are never archived (nothing to compare), so they stay on the
-    // main dashboard only.
     const today = todayStr();
-    allOrders = fetchedOrders.filter(o => o.delivery_date && o.delivery_date < today);
+    if (!loadedFrom) loadedFrom = dateMinusDays(today, INITIAL_DAYS);
+    const r = await fetchSlice(loadedFrom, today);
+    // Only orders with a delivery date strictly before today are archived
+    // (orders without a delivery date stay on the main dashboard).
+    allOrders = r.orders.filter(o => o.delivery_date && o.delivery_date < today);
     const archivedIds = new Set(allOrders.map(o => o.id));
-    allLines = fetchedLines.filter(l => archivedIds.has(l.order_id));
-
-    statusMsg.textContent = `${allOrders.length} commande(s) archivée(s). / ${allOrders.length} bestelling(en) gearchiveerd.`;
+    allLines = r.lines.filter(l => archivedIds.has(l.order_id));
+    setArchiveStatus();
     populateFilterOptions();
     renderAll();
   } catch (e) {
     console.error(e);
-    statusMsg.textContent = "Erreur lors du chargement des données. Vérifiez la connexion, puis cliquez sur Rafraîchir. / Fout bij het laden van de gegevens. Controleer de verbinding en klik op Vernieuwen.";
+    statusMsg.textContent = LOAD_ERROR_MSG;
+  }
+}
+
+// Load older orders: delivery dates from newFrom up to (not including) the
+// current loadedFrom, appended to what is already shown.
+async function loadFrom(newFrom) {
+  if (loadingMore || !loadedFrom || newFrom >= loadedFrom) return;
+  loadingMore = true;
+  const btn = document.getElementById('btnShowMore');
+  if (btn) btn.disabled = true;
+  const statusMsg = document.getElementById('statusMsg');
+  statusMsg.textContent = 'Chargement des données... / Gegevens laden...';
+  try {
+    const r = await fetchSlice(newFrom, loadedFrom);
+    const known = new Set(allOrders.map(o => o.id));
+    const newOrders = r.orders.filter(o => o.delivery_date && !known.has(o.id));
+    const newIds = new Set(newOrders.map(o => o.id));
+    allOrders = allOrders.concat(newOrders);
+    allLines = allLines.concat(r.lines.filter(l => newIds.has(l.order_id)));
+    loadedFrom = newFrom;
+    setArchiveStatus();
+    populateFilterOptions();
+    renderAll();
+  } catch (e) {
+    console.error(e);
+    statusMsg.textContent = LOAD_ERROR_MSG;
+  } finally {
+    loadingMore = false;
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -610,7 +665,11 @@ function renderAll() {
 
 document.getElementById('filterStore').addEventListener('change', renderAll);
 document.getElementById('filterCategory').addEventListener('change', renderAll);
-document.getElementById('filterDateFrom').addEventListener('change', renderAll);
+document.getElementById('filterDateFrom').addEventListener('change', async () => {
+  // An older "date from" than what is loaded triggers loading that period.
+  const v = document.getElementById('filterDateFrom').value;
+  if (v && loadedFrom && v < loadedFrom) await loadFrom(v); else renderAll();
+});
 document.getElementById('filterDateTo').addEventListener('change', renderAll);
 document.getElementById('btnResetFilters').addEventListener('click', () => {
   document.getElementById('filterStore').value = '';
@@ -620,6 +679,7 @@ document.getElementById('btnResetFilters').addEventListener('click', () => {
   renderAll();
 });
 document.getElementById('btnRefresh').addEventListener('click', fetchAll);
+document.getElementById('btnShowMore').addEventListener('click', () => { if (loadedFrom) loadFrom(dateMinusDays(loadedFrom, STEP_DAYS)); });
 
 document.querySelectorAll('#ordersTable th[data-sort]').forEach(th => {
   th.addEventListener('click', () => {
