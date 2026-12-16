@@ -1852,7 +1852,7 @@ function informatiqueRowsMissingQty() {
 
 // Same "Résumé" + "Informatique" sheets as the full export, but nothing
 // else - this is what gets attached to the extra email sent to
-// INFO_EMAIL_TARGET so that recipient only ever sees informatique items.
+// support.atelier (sent by the Worker) so that recipient only ever sees informatique items.
 function buildInformatiqueWorkbook() {
   const store = storeSelect.value || '(non renseigné)';
   const date = document.getElementById('deliveryDate').value || '(non renseignée)';
@@ -1920,62 +1920,6 @@ document.getElementById('btnExport').addEventListener('click', () => {
   XLSX.writeFile(wb, getExportFilename());
   toast(bi('Copie téléchargée sur votre ordinateur.', 'Kopie gedownload op uw computer.'));
 });
-
-const EMAIL_TARGET = 'yunus@oxfam.org';
-// Separate recipient for the "Informatique" line items only, sent as an
-// additional email alongside (not instead of) the full order above. Only
-// fires when the store's order actually has informatique quantities > 0.
-const INFO_EMAIL_TARGET = 'support.atelier@oxfam.org';
-
-// Shop-copy feature (item 1): send each submitted order to the ordering
-// shop's own mailbox too, in addition to EMAIL_TARGET. Mapping derived from
-// "shop emails.xlsx" (40 rows), matched 1:1 onto DATA.stores keys. Re-derive
-// from that spreadsheet rather than hand-editing if store names change.
-const SHOP_EMAILS = {
-  'Shop Marolles': 'Shop.Marolles@oxfam.org',
-  'Shop Aalst Lange Zoutstraat': 'shop.aalst@oxfam.org',
-  'Shop Oostende': 'Shop.Oostende@oxfam.org',
-  'Bookshop Gent': 'Bookshop.Gent@oxfam.org',
-  'Shop Brugge': 'Shop.Brugge@oxfam.org',
-  'Bookshop Kortrijk': 'Bookshop.Kortrijk@oxfam.org',
-  'Shop Knokke-Heist': 'Shop.Knokke-Heist@oxfam.org',
-  'Shop Gent Steendam': 'Shop.Gent@oxfam.org',
-  'Shop Leuven Diestsestraat': 'shop.leuven@oxfam.org',
-  'Shop Antwerpen Lange Koertpoortstraat': 'shop.antwerpen.noord@oxfam.org',
-  'Shop Halle Volpestraat': 'shop.halle@oxfam.org',
-  'Shop Vilvoorde Leuvensestraat': 'shop.vilvoorde@oxfam.org',
-  'Shop Wilrijk': 'Shop.Wilrijk@oxfam.org',
-  'Shop Mechelen': 'Shop.Mechelen@oxfam.org',
-  'Boutique Antwerpen': 'Boutique.Antwerpen@oxfam.org',
-  'Bookshop Leuven': 'Bookshop.Leuven@oxfam.org',
-  'Bookshop Antwerpen': 'Bookshop.Antwerpen@oxfam.org',
-  'Shop Fléron': 'Shop.Fleron@oxfam.org',
-  'RE.BEL Féronstrée': 'carine.demyttenaere@oxfam.org',
-  'Shop Casquette': 'Shop.Casquette@oxfam.org',
-  'Shop Herstal Laixheau': 'Shop.Herstal@oxfam.org',
-  'Shop Outre-Meuse': 'Shop.Outre-Meuse@oxfam.org',
-  'Bookshop Liège': 'Bookshop.Liege@oxfam.org',
-  'Shop Namur Bomel': 'Shop.Namur@oxfam.org',
-  'Shop Dinant': 'Shop.Dinant@oxfam.org',
-  'Shop Mons Textile': 'Shop.Mons.Textile@oxfamsol.be',
-  'TEST - Magasin test': 'emmanuel.cossee@oxfam.org',
-  'Shop Charleroi rue de la Montagne': 'shop.charleroi@oxfam.org',
-  'Shop Nivelles': 'Shop.Nivelles@oxfam.org',
-  'Bookshop Namur': 'Bookshop.Namur@oxfam.org',
-  'Shop Ciney': 'Shop.Ciney@oxfam.org',
-  'Shop Marcinelle': 'Shop.Marcinelle@oxfam.org',
-  'Computer & Bookshop Mons': 'Shop.Mons@oxfam.org',
-  'Shop Vintage': 'shop.vintage@oxfam.org',
-  'Shop Etterbeek': 'shop.etterbeek@oxfam.org',
-  'Bookshop Ixelles': 'Bookshop.Ixelles@oxfam.org',
-  'Shop Brabançonne': 'Shop.Brabanconne@oxfam.org',
-  'Computershop Ixelles': 'ComputerShop.Ixelles@oxfam.org',
-  'Bookshop Uccle': 'Bookshop.Uccle@oxfam.org',
-  'Shop Belgica': 'Shop.Jette@oxfam.org'
-};
-
-// Flipped ON 2026-09-16 per Manu: shop-copy emails now go out live.
-const SHOP_COPY_ENABLED = true;
 
 // (Redeploy trigger 2026-08-06 v2: GitHub Pages deploys for this repo have
 // repeatedly hung and timed out around the ~10 minute mark - this comment
@@ -2254,7 +2198,7 @@ function appendSessionExpiredNote(box) {
   box.appendChild(note);
 }
 
-// A pending order can be registered again without calling FormSubmit.
+// A pending order can be registered again and its emails resent from here.
 function showRegisterRetryBanner(pending) {
   const old = document.getElementById('registerRetryBox');
   if (old) old.remove();
@@ -2309,100 +2253,6 @@ window.addEventListener('load', () => {
   const p = loadPendingRegistration();
   if (p) showRegisterRetryBanner(p);
 });
-
-// FormSubmit's /ajax/ endpoint does not deliver file attachments (documented
-// behaviour: attachments require a genuine multipart/form-data <form> POST).
-// We submit a real hidden form into a hidden iframe so the browser performs a
-// true multipart upload (attachment included) without navigating the page.
-//
-// sendEmailWithAttachment can now target any recipient with any workbook, so
-// the same function sends both the full order (to EMAIL_TARGET) and, when
-// applicable, the informatique-only extract (to INFO_EMAIL_TARGET). Each
-// call gets its own throwaway iframe/name so two sends fired at the same
-// time (Promise.allSettled) don't cancel each other's navigation.
-function sendEmailWithAttachment(store, dateVal, opts) {
-  opts = opts || {};
-  const target = opts.target || EMAIL_TARGET;
-  const buildWb = opts.buildWorkbook || buildWorkbook;
-  const filename = opts.filename || getExportFilename();
-  const subject = opts.subject || `Bon de commande - ${store} - ${dateVal}`;
-
-  return new Promise((resolve, reject) => {
-    try {
-      const wb = buildWb();
-      const wbArray = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-      const blob = new Blob([wbArray], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      const file = new File([blob], filename, { type: blob.type });
-
-      const frameName = `formsubmitFrame_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-      const frame = document.createElement('iframe');
-      frame.name = frameName;
-      frame.style.display = 'none';
-      document.body.appendChild(frame);
-
-      const form = document.createElement('form');
-      form.action = `https://formsubmit.co/${target}`;
-      form.method = 'POST';
-      form.enctype = 'multipart/form-data';
-      form.target = frameName;
-      form.style.display = 'none';
-
-      function addField(name, value) {
-        const input = document.createElement('input');
-        input.type = 'hidden';
-        input.name = name;
-        input.value = value;
-        form.appendChild(input);
-      }
-      addField('_subject', subject);
-      addField('_captcha', 'false');
-      addField('_template', 'box');
-      addField('Magasin', store);
-      addField('Date de livraison', dateVal);
-
-      const fileInput = document.createElement('input');
-      fileInput.type = 'file';
-      fileInput.name = 'attachment';
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      fileInput.files = dt.files;
-      form.appendChild(fileInput);
-
-      document.body.appendChild(form);
-
-      // BUG FIXED 2026-09-18 (per Manu: the shop's first live order email
-      // arrived at yunus@oxfam.org without the Excel attachment): this used
-      // to remove the form/iframe on a blind 2500ms timeout after
-      // form.submit(). If the multipart upload (which includes the
-      // attachment) hadn't finished landing on FormSubmit's server yet -
-      // slow connection, first-ever DNS/TLS handshake to formsubmit.co,
-      // larger workbook, etc. - removing the iframe mid-navigation could
-      // abort the in-flight request, and FormSubmit could end up sending a
-      // notification built from whatever partial multipart body it had
-      // already received (fields present, attachment truncated/missing).
-      // Cross-origin means the response body still can't be read, but the
-      // iframe's own `load` event DOES reliably fire once the browser has
-      // finished the request/response cycle for that navigation - so wait
-      // for that instead of guessing a fixed delay. A generous fallback
-      // timeout remains in case `load` never fires (e.g. a hard network
-      // failure), so this can't hang forever.
-      let settled = false;
-      function finish() {
-        if (settled) return;
-        settled = true;
-        form.remove();
-        frame.remove();
-        resolve();
-      }
-      frame.addEventListener('load', finish);
-      setTimeout(finish, 15000);
-
-      form.submit();
-    } catch (e) {
-      reject(e);
-    }
-  });
-}
 
 document.getElementById('btnSend').addEventListener('click', async () => {
   const existing = window.__pendingRegistration || loadPendingRegistration();
