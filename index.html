@@ -2150,7 +2150,10 @@ async function postNewOrderOnce(pending) {
     err.status = resp.status;
     if (resp.status === 401) { err.sessionExpired = true; window.__sessionExpired = true; }
     throw err;
-  }
+}
+let data = {};
+try { data = await resp.json(); } catch (e) { /* ignore */ }
+return data;
 }
 
 // A network failure (fetch itself rejects, no .status), a server error or a
@@ -2164,14 +2167,67 @@ async function registerNewOrder(pending) {
   for (const delay of NEW_ORDER_RETRY_DELAYS_MS) {
     if (delay) await new Promise(r => setTimeout(r, delay));
     try {
-      await postNewOrderOnce(pending);
-      return;
+      return await postNewOrderOnce(pending);
     } catch (e) {
       lastErr = e;
       if (!isRetryableOrderError(e)) break;
     }
   }
   throw lastErr;
+}
+
+// ---- Order emails are sent by the Worker through Brevo (Dec 2026) ----
+// The Excel files are posted to /api/order-emails right after the order is
+// registered. The Worker sends the emails and records the result per email,
+// so a failure is visible and can be retried safely (it only resends what
+// has not been sent yet).
+async function postOrderEmails(pending) {
+const resp = await fetch('/api/order-emails', {
+method: 'POST',
+headers: { 'Content-Type': 'application/json' },
+body: JSON.stringify({ orderId: pending.orderId, mainXlsx: pending.mailMain, infoXlsx: pending.mailInfo || null })
+});
+if (!resp.ok) {
+const err = new Error('order emails failed: ' + resp.status);
+err.status = resp.status;
+if (resp.status === 401) { err.sessionExpired = true; window.__sessionExpired = true; }
+throw err;
+}
+return resp.json();
+}
+
+// Registers the order (once), then sends its emails (until they all went out).
+// Safe to call again after a failure: each step only repeats what is not done.
+async function finishOrder(pending) {
+if (!pending.orderId) {
+const reg = await registerNewOrder(pending);
+pending.orderId = reg && reg.id;
+if (!pending.orderId) throw new Error('order registered without an id');
+savePendingRegistration(pending);
+}
+if (!pending.emailsDone && !pending.mailMain) {
+// An order saved by an older page version: nothing left to email.
+pending.emailsDone = true;
+}
+if (!pending.emailsDone) {
+let res = null;
+for (const delay of NEW_ORDER_RETRY_DELAYS_MS) {
+if (delay) await new Promise(r => setTimeout(r, delay));
+try {
+res = await postOrderEmails(pending);
+if (res && res.ok === true) break;
+} catch (e) {
+if (!isRetryableOrderError(e)) throw e;
+}
+}
+if (!res || res.ok !== true) {
+const err = new Error('not all order emails were sent');
+err.emailsFailed = true;
+throw err;
+}
+pending.emailsDone = true;
+savePendingRegistration(pending);
+}
 }
 
 // The login cookie only lasts a limited time. If it expires while the form is
@@ -2206,40 +2262,36 @@ function showRegisterRetryBanner(pending) {
   box.id = 'registerRetryBox';
   box.style.cssText = 'margin:14px 0;padding:14px 16px;border:2px solid #f0c674;background:#fff3cd;border-radius:10px;font-size:14px;line-height:1.45;';
   const msg = document.createElement('div');
-  const emailWasSubmitted = pending.emailAttempted === true || pending.emailAttempted === undefined;
-  msg.textContent = emailWasSubmitted ? bi(
-    `Votre commande (${pending.store}, livraison ${pending.dateVal}) a été envoyée par email, mais son enregistrement reste à confirmer. Le bouton ci-dessous réessaie uniquement l'enregistrement.`,
-    `Uw bestelling (${pending.store}, levering ${pending.dateVal}) is per e-mail verzonden, maar de registratie moet nog worden bevestigd. Met de knop hieronder probeert u alleen de registratie opnieuw.`
-  ) : bi(
-    `L'enregistrement de votre commande (${pending.store}, livraison ${pending.dateVal}) reste à confirmer. Réessayez l'enregistrement et vérifiez l'envoi de l'email avec la logistique.`,
-    `De registratie van uw bestelling (${pending.store}, levering ${pending.dateVal}) moet nog worden bevestigd. Probeer de registratie opnieuw en controleer de verzending van de e-mail bij logistiek.`
-  );
-  const btn = document.createElement('button');
+  const emailsPending = !!pending.orderId && !pending.emailsDone;
+  msg.textContent = emailsPending ? bi(
+`Votre commande (${pending.store}, livraison ${pending.dateVal}) est enregistrée, mais l'envoi des emails n'est pas confirmé. Cliquez sur le bouton pour réessayer l'envoi. Si cela échoue encore, téléchargez une copie et envoyez-la à la logistique.`,
+`Uw bestelling (${pending.store}, levering ${pending.dateVal}) is geregistreerd, maar het verzenden van de e-mails is niet bevestigd. Klik op de knop om het verzenden opnieuw te proberen. Lukt het nog niet, download dan een kopie en bezorg ze aan de logistiek.`
+) : bi(
+`L'enregistrement de votre commande (${pending.store}, livraison ${pending.dateVal}) reste à confirmer. Réessayez : l'enregistrement puis l'envoi des emails seront refaits.`,
+`De registratie van uw bestelling (${pending.store}, levering ${pending.dateVal}) moet nog worden bevestigd. Probeer opnieuw: de registratie en daarna het verzenden van de e-mails worden opnieuw uitgevoerd.`
+);
+const btn = document.createElement('button');
   btn.type = 'button';
   btn.style.cssText = 'margin-top:10px;padding:9px 16px;border:0;border-radius:8px;background:#2e7d32;color:#fff;font-weight:700;cursor:pointer;';
-  btn.textContent = bi("Réessayer l'enregistrement", 'Registratie opnieuw proberen');
+  btn.textContent = emailsPending ? bi("Réessayer l'envoi", 'Verzending opnieuw proberen') : bi("Réessayer l'enregistrement", 'Registratie opnieuw proberen');
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
-      await registerNewOrder(pending);
-      clearPendingRegistration(pending);
-      if (emailWasSubmitted) {
-        window.location.href = 'dashboard.html?sent=1';
-        return;
-      }
-      msg.textContent = bi(
-        "Commande enregistrée. Vérifiez l'envoi de l'email avec la logistique.",
-        'Bestelling geregistreerd. Controleer de verzending van de e-mail bij logistiek.'
-      );
-      btn.remove();
-    } catch (e) {
+      await finishOrder(pending);
+clearPendingRegistration(pending);
+window.location.href = 'dashboard.html?sent=1';
+return;
+} catch (e) {
       console.error(e);
       btn.disabled = false;
       if (e && e.sessionExpired) { appendSessionExpiredNote(box); return; }
-      toast(bi(
-        "L'enregistrement a encore échoué. Vérifiez votre connexion et réessayez dans un instant. Si cela persiste, prévenez la logistique.",
-        'De registratie is opnieuw mislukt. Controleer uw verbinding en probeer zo meteen opnieuw. Blijft het mislukken, verwittig dan de logistiek.'
-      ));
+      toast(e && e.emailsFailed ? bi(
+"L'envoi des emails a échoué. Réessayez dans un instant. Si cela persiste, téléchargez une copie et envoyez-la à la logistique.",
+'Het verzenden van de e-mails is mislukt. Probeer zo meteen opnieuw. Blijft het mislukken, download dan een kopie en bezorg ze aan de logistiek.'
+) : bi(
+"L'enregistrement a encore échoué. Vérifiez votre connexion et réessayez dans un instant. Si cela persiste, prévenez la logistique.",
+'De registratie is opnieuw mislukt. Controleer uw verbinding en probeer zo meteen opnieuw. Blijft het mislukken, verwittig dan de logistiek.'
+));
     }
   });
   box.appendChild(msg);
@@ -2392,93 +2444,34 @@ document.getElementById('btnSend').addEventListener('click', async () => {
   document.getElementById('btnSend').disabled = true;
   toast(bi('Envoi en cours...', 'Bezig met verzenden...'));
 
-  // If this order has informatique quantities, also send a second email
-  // with only those items to INFO_EMAIL_TARGET, alongside (not instead of)
-  // the full order sent to EMAIL_TARGET below.
-  const sendInfoEmail = hasInformatiqueContent();
+  // The Excel attachments are built here and posted with the order to the
+// Worker, which emails them through Brevo (main order, Informatique extract
+// when the order has Informatique content, shop copy) and records the result.
+try {
+pending.mailMain = XLSX.write(buildWorkbook(), { bookType: 'xlsx', type: 'base64' });
+pending.mailInfo = hasInformatiqueContent()
+? XLSX.write(buildInformatiqueWorkbook(), { bookType: 'xlsx', type: 'base64' })
+: null;
+} catch (e) {
+console.error(e);
+clearPendingRegistration(pending);
+document.getElementById('btnSend').disabled = false;
+toast(bi(
+'Impossible de préparer le fichier Excel. Téléchargez une copie et prévenez la logistique.',
+"Het Excel-bestand kon niet worden opgemaakt. Download een kopie en verwittig de logistiek."
+));
+return;
+}
+savePendingRegistration(pending);
 
-  // Item 1 (shop copy): send the full order to the ordering shop's own
-  // mailbox too. Gated by SHOP_COPY_ENABLED (flipped on for go-live,
-  // 2026-09-16).
-  const shopEmail = SHOP_EMAILS[store];
-  const sendShopCopy = SHOP_COPY_ENABLED && !!shopEmail;
-
-  const sendJobs = [
-    { key: 'email', promise: sendEmailWithAttachment(store, dateVal) },
-    { key: 'db', promise: registerNewOrder(pending) }
-  ];
-  if (sendInfoEmail) {
-    sendJobs.push({
-      key: 'infoEmail',
-      promise: sendEmailWithAttachment(store, dateVal, {
-        target: INFO_EMAIL_TARGET,
-        buildWorkbook: buildInformatiqueWorkbook,
-        filename: getInformatiqueExportFilename(),
-        subject: `Commande Informatique - ${store} - ${dateVal}`
-      })
-    });
-  }
-  if (sendShopCopy) {
-    sendJobs.push({
-      key: 'shopEmail',
-      promise: sendEmailWithAttachment(store, dateVal, {
-        target: shopEmail,
-        subject: `Copie de votre commande - ${store} - ${dateVal}`
-      })
-    });
-  }
-
-  const settled = await Promise.allSettled(sendJobs.map(j => j.promise));
-  const outcomes = {};
-  sendJobs.forEach((job, i) => { outcomes[job.key] = settled[i]; });
-
-  // The email step now submits a real multipart form into a hidden iframe
-  // (required by FormSubmit for attachments to work), which means we can no
-  // longer read a genuine success/failure response from it - it will resolve
-  // as long as the form could be built and submitted. The database logging
-  // step still gives a reliable signal, so that's what we report on.
-  const emailAttempted = outcomes.email.status === 'fulfilled';
-  const dbOk = outcomes.db.status === 'fulfilled';
-  const infoEmailAttempted = sendInfoEmail ? outcomes.infoEmail.status === 'fulfilled' : null;
-  const shopEmailAttempted = sendShopCopy ? outcomes.shopEmail.status === 'fulfilled' : null;
-
-  function infoSuffix() {
-    if (infoEmailAttempted === null) return '';
-    return infoEmailAttempted
-      ? ' ' + bi(`L'extrait informatique a aussi été envoyé à ${INFO_EMAIL_TARGET}.`, `Het informatica-uittreksel werd ook verzonden naar ${INFO_EMAIL_TARGET}.`)
-      : ' ' + bi(`Échec de l'envoi de l'extrait informatique à ${INFO_EMAIL_TARGET}.`, `Verzenden van het informatica-uittreksel naar ${INFO_EMAIL_TARGET} is mislukt.`);
-  }
-
-  function shopSuffix() {
-    if (shopEmailAttempted === null) return '';
-    return shopEmailAttempted
-      ? ' ' + bi(`Une copie a aussi été envoyée à ${shopEmail}.`, `Een kopie werd ook verzonden naar ${shopEmail}.`)
-      : ' ' + bi(`Échec de l'envoi de la copie à ${shopEmail}.`, `Verzenden van de kopie naar ${shopEmail} is mislukt.`);
-  }
-
-  function logSecondaryFailures() {
-    if (sendInfoEmail && !infoEmailAttempted) console.error(outcomes.infoEmail.reason);
-    if (sendShopCopy && !shopEmailAttempted) console.error(outcomes.shopEmail.reason);
-  }
-
-  logSecondaryFailures();
-  if (dbOk) clearPendingRegistration(pending);
-  if (emailAttempted && dbOk) {
-    window.location.href = 'dashboard.html?sent=1';
-    return;
-  }
-  if (!emailAttempted) console.error(outcomes.email.reason);
-  if (!dbOk) {
-    console.error(outcomes.db.reason);
-    pending.emailAttempted = emailAttempted;
-    savePendingRegistration(pending);
-    showRegisterRetryBanner(pending);
-    return;
-  }
-  toast(bi(
-    "Commande enregistrée. L'envoi de l'email a échoué. Téléchargez une copie et envoyez-la manuellement.",
-    'Bestelling geregistreerd. Het verzenden van de e-mail is mislukt. Download een kopie en verstuur die handmatig.'
-  ) + infoSuffix() + shopSuffix());
+try {
+await finishOrder(pending);
+clearPendingRegistration(pending);
+window.location.href = 'dashboard.html?sent=1';
+} catch (e) {
+console.error(e);
+showRegisterRetryBanner(pending);
+}
 });
 
 </script>
